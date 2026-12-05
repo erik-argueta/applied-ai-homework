@@ -15,4 +15,5 @@ dependencies = [
     "SpeechRecognition",
     "sounddevice",
     "pyttsx3",
+    "torchvision>=0.18.0",
 ]

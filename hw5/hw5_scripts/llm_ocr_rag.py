@@ -1,4 +1,4 @@
-"""Answer questions about OCR'd receipts using Chroma retrieval and gpt-oss.
+"""OCR receipts, save their text, then identify purchased items with RAG.
 
 Install dependencies with: pip install chromadb openai
 
@@ -7,7 +7,8 @@ The Nautilus endpoint and model default to the values used in hw4:
     gpt-oss
 Set NRP_API_KEY in the environment or ~/.bashrc before running.
 
-Run: python llm_ocr_rag.py --query "What items were purchased?"
+Run: python llm_ocr_rag.py
+Optional: python llm_ocr_rag.py --receipts-dir /path/to/receipts
 """
 
 import argparse
@@ -17,10 +18,14 @@ from pathlib import Path
 
 import chromadb
 from openai import OpenAI
+import pytesseract
+from PIL import Image
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REFERENCE_FILE = SCRIPT_DIR / "true_receipt_contents.txt"
+EXTRACTED_FILE = SCRIPT_DIR / "extracted_receipt_contents.txt"
+DEFAULT_RECEIPTS_DIR = SCRIPT_DIR.parent / "vision_cpsc254" / "datasets" / "receipts"
 CHROMA_DIR = SCRIPT_DIR / "chroma_receipt_db"
 COLLECTION_NAME = "receipt_reference"
 CHUNK_SIZE = 900
@@ -71,6 +76,35 @@ def load_reference() -> list[str]:
     return chunks
 
 
+def extract_receipt_text(receipts_dir: Path) -> str:
+    """Run Tesseract on each receipt image and save/return all OCR text."""
+    if not receipts_dir.is_dir():
+        raise FileNotFoundError(
+            f"Receipt image directory not found: {receipts_dir}\n"
+            "Pass its location with --receipts-dir."
+        )
+
+    image_extensions = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
+    image_paths = sorted(
+        path for path in receipts_dir.iterdir()
+        if path.is_file() and path.suffix.lower() in image_extensions
+    )
+    if not image_paths:
+        raise FileNotFoundError(f"No receipt images found in {receipts_dir}")
+
+    receipt_sections = []
+    for image_path in image_paths:
+        print(f"Running OCR: {image_path.name}")
+        with Image.open(image_path) as image:
+            text = pytesseract.image_to_string(image).strip()
+        receipt_sections.append(f"===== {image_path.name} =====\n{text}")
+
+    extracted_text = "\n\n".join(receipt_sections) + "\n"
+    EXTRACTED_FILE.write_text(extracted_text, encoding="utf-8")
+    print(f"Saved OCR text for {len(image_paths)} receipt(s) to {EXTRACTED_FILE}")
+    return extracted_text
+
+
 def retrieve_context(query: str, chunks: list[str]) -> str:
     """Index reference chunks in local Chroma and retrieve relevant passages."""
     client = chromadb.PersistentClient(path=str(CHROMA_DIR))
@@ -89,7 +123,7 @@ def retrieve_context(query: str, chunks: list[str]) -> str:
     return "\n\n--- Retrieved passage ---\n\n".join(documents)
 
 
-def answer_query(query: str, context: str) -> str:
+def answer_query(query: str, context: str, extracted_text: str) -> str:
     settings = load_nautilus_settings()
     base_url = (
         settings.get("OPENAI_BASE_URL")
@@ -114,15 +148,20 @@ def answer_query(query: str, context: str) -> str:
             {
                 "role": "system",
                 "content": (
-                    "Answer using only the supplied reference receipt text. "
-                    "The reference may contain transcription errors. Preserve "
-                    "uncertainty; do not invent items, prices, or store names. "
-                    "If the reference does not contain the answer, say so."
+                    "Identify purchased items from the OCR text. Use the reference "
+                    "receipt passages to match or correct OCR errors when supported. "
+                    "List items by receipt, with prices when available. Include a "
+                    "Total for each receipt only when supported by the text. Do not "
+                    "invent missing details; mark uncertain readings as uncertain."
                 ),
             },
             {
                 "role": "user",
-                "content": f"Reference receipt passages:\n{context}\n\nQuestion: {query}",
+                "content": (
+                    f"OCR text extracted from receipt images:\n{extracted_text}\n\n"
+                    f"Relevant reference receipt passages:\n{context}\n\n"
+                    f"Task: {query}"
+                ),
             },
         ],
         temperature=0,
@@ -177,20 +216,31 @@ def load_nautilus_settings() -> dict[str, str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--query", help="Question to ask about the receipts")
+    parser.add_argument(
+        "--receipts-dir",
+        type=Path,
+        default=DEFAULT_RECEIPTS_DIR,
+        help=f"Directory of receipt images (default: {DEFAULT_RECEIPTS_DIR})",
+    )
+    parser.add_argument(
+        "--query",
+        default="Identify and list all purchased items from each receipt, including prices when readable.",
+        help="Question/task for the LLM (defaults to listing purchased items)",
+    )
     args = parser.parse_args()
 
+    extracted_text = extract_receipt_text(args.receipts_dir.resolve())
     chunks = load_reference()
     print(f"Loaded {len(chunks)} reference chunk(s) from {REFERENCE_FILE.name}.")
 
-    query = args.query or input("Ask a question about the receipts: ").strip()
+    query = args.query.strip()
     if not query:
         raise SystemExit("Please provide a non-empty question.")
 
-    context = retrieve_context(query, chunks)
+    context = retrieve_context(f"{query}\n{extracted_text}", chunks)
     if not context:
         raise SystemExit("Chroma did not return any matching reference text.")
-    print("\nAnswer:\n" + answer_query(query, context))
+    print("\nPurchased items identified with RAG:\n" + answer_query(query, context, extracted_text))
 
 
 if __name__ == "__main__":

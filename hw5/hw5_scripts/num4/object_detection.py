@@ -1,21 +1,16 @@
 """Run YOLO on the objects image and report labels and box coordinates."""
 
-from pathlib import Path
 from ultralytics import YOLO
-
-
-SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parents[1]
-IMAGE_PATH = REPO_ROOT / "hw5" / "vision_cpsc254" / "datasets" / "objects" / "objects.jpg"
-MODEL_PATH = SCRIPT_DIR / "yolo26n.pt"
-
 
 GROUND_TRUTH_LABELS = ["cat", "person", "dog"]
 
 
 def main():
-    model = YOLO(str(MODEL_PATH))
-    results = model.predict(source=str(IMAGE_PATH), save=True)
+    model = YOLO("yolo26n.pt")
+    results = model.predict(
+        source="../../vision_cpsc254/datasets/objects/objects.jpg",
+        save=True,
+    )
 
     print(f"Ground-truth object names: {GROUND_TRUTH_LABELS}")
     predicted_names = []
